@@ -88,8 +88,7 @@ export default function AdminResolveList({ markets, onResolved }: AdminResolveLi
                 </div>
               </div>
               <div className="text-xs text-gp-secondary font-mono">
-                Pool: {parseFloat(formatEther(m.yesPool)).toFixed(3)} YES |{" "}
-                {parseFloat(formatEther(m.noPool)).toFixed(3)} NO
+                Pool: {parseFloat(formatEther(m.totalPool)).toFixed(3)} ETH 🔒
               </div>
               <div className="flex gap-2">
                 <button

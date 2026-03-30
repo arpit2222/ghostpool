@@ -13,7 +13,7 @@ import OddsBar from "@/components/market/OddsBar";
 import BetForm from "@/components/market/BetForm";
 import PoolBarChart from "@/components/charts/PoolBarChart";
 import OddsDonutChart from "@/components/charts/OddsLineChart";
-import { playWinSound, playLoseSound } from "@/lib/sounds";
+import { playWinSound } from "@/lib/sounds";
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -44,22 +44,20 @@ export default function MarketDetailPage({ params }: PageProps) {
     query: { refetchInterval: 5000 },
   });
 
-  const { data: oddsRaw } = useReadContract({
-    address: GHOSTPOOL_ADDRESS,
-    abi: GHOSTPOOL_ABI,
-    functionName: "getOdds",
-    args: [marketId],
-    query: { refetchInterval: 5000 },
-  });
-
-  // User bets
-  const userBetsContracts = useMemo(() => {
+  // User data: hasBet, getUserBetAmount, claimed
+  const userContracts = useMemo(() => {
     if (!userAddress) return [];
     return [
       {
         address: GHOSTPOOL_ADDRESS,
         abi: GHOSTPOOL_ABI,
-        functionName: "getUserBets" as const,
+        functionName: "hasBet" as const,
+        args: [marketId, userAddress] as const,
+      },
+      {
+        address: GHOSTPOOL_ADDRESS,
+        abi: GHOSTPOOL_ABI,
+        functionName: "getUserBetAmount" as const,
         args: [marketId, userAddress] as const,
       },
       {
@@ -68,71 +66,60 @@ export default function MarketDetailPage({ params }: PageProps) {
         functionName: "claimed" as const,
         args: [marketId, userAddress] as const,
       },
-      {
-        address: GHOSTPOOL_ADDRESS,
-        abi: GHOSTPOOL_ABI,
-        functionName: "hasBet" as const,
-        args: [marketId, userAddress] as const,
-      },
     ];
   }, [userAddress, marketId]);
 
-  const { data: userBetsData, refetch: refetchUser } = useReadContracts({
-    contracts: userBetsContracts,
+  const { data: userData, refetch: refetchUser } = useReadContracts({
+    contracts: userContracts,
     query: { refetchInterval: 5000, enabled: !!userAddress },
   });
 
-  const market = marketRaw as unknown as Market | undefined;
-  const odds = oddsRaw as unknown as [bigint, bigint] | undefined;
+  // Parse getMarket return (tuple of 13 values)
+  const market: Market | undefined = useMemo(() => {
+    if (!marketRaw) return undefined;
+    const raw = marketRaw as unknown as [bigint, string, string, bigint, bigint, boolean, boolean, boolean, bigint, bigint, bigint, bigint, `0x${string}`];
+    return {
+      id: raw[0], question: raw[1], category: raw[2], deadline: raw[3],
+      totalPool: raw[4], resolved: raw[5], outcomeYes: raw[6],
+      poolsRevealed: raw[7], revealedYes: raw[8], revealedNo: raw[9],
+      minBet: raw[10], maxBet: raw[11], creator: raw[12],
+    };
+  }, [marketRaw]);
 
-  const yesOddsBps = odds?.[0] ?? 5000n;
-  const noOddsBps = odds?.[1] ?? 5000n;
+  const userHasBet = (userData?.[0]?.result as unknown as boolean) ?? false;
+  const userBetAmount = (userData?.[1]?.result as unknown as bigint) ?? 0n;
+  const hasClaimed = (userData?.[2]?.result as unknown as boolean) ?? false;
 
-  const userYesBet = (userBetsData?.[0]?.result as unknown as [bigint, bigint])?.[0] ?? 0n;
-  const userNoBet = (userBetsData?.[0]?.result as unknown as [bigint, bigint])?.[1] ?? 0n;
-  const hasClaimed = (userBetsData?.[1]?.result as unknown as boolean) ?? false;
-  const userHasBet = (userBetsData?.[2]?.result as unknown as boolean) ?? false;
-
-  const totalPool = (market?.yesPool ?? 0n) + (market?.noPool ?? 0n);
+  const totalPool = market?.totalPool ?? 0n;
   const now = Math.floor(Date.now() / 1000);
   const isLive = !!market && !market.resolved && Number(market.deadline) > now;
   const isClosed = !!market && !market.resolved && Number(market.deadline) <= now;
 
-  // Determine user win state
-  const userWon = !!market && market.resolved && (
-    (market.outcomeYes && userYesBet > 0n) ||
-    (!market.outcomeYes && userNoBet > 0n)
-  );
-  const userLost = !!market && market.resolved && (
-    (market.outcomeYes && userYesBet === 0n && userNoBet > 0n) ||
-    (!market.outcomeYes && userNoBet === 0n && userYesBet > 0n)
-  );
-
-  // Estimate winnings
-  let winAmount = 0n;
-  if (userWon && market) {
-    const winPool = market.outcomeYes ? market.yesPool : market.noPool;
-    const userBet = market.outcomeYes ? userYesBet : userNoBet;
-    if (winPool > 0n) {
-      winAmount = (userBet * totalPool) / winPool;
-    }
+  // Compute odds from revealed pools (or 50/50 when encrypted)
+  let yesOddsBps = 5000n;
+  let noOddsBps = 5000n;
+  if (market?.poolsRevealed && (market.revealedYes + market.revealedNo) > 0n) {
+    const revTotal = market.revealedYes + market.revealedNo;
+    yesOddsBps = (market.revealedYes * 10000n) / revTotal;
+    noOddsBps = 10000n - yesOddsBps;
   }
 
-  // Play sound once when page loads:
-  // - eh-eh: user won, OR not participated, OR market is still live/ongoing
-  // - faaaa: user lost
-  const userNotParticipated = userYesBet === 0n && userNoBet === 0n;
+  // User win/loss state (only determinable after pools are revealed)
+  // With FHE, we can't know user's side on-chain from frontend, but the claim
+  // function will revert if user didn't win. We show a generic "claim" button.
+  const canClaim = !!market && market.resolved && market.poolsRevealed && userHasBet && !hasClaimed;
+
+  // Play sound once when page loads
   const soundPlayed = useRef(false);
   useEffect(() => {
     if (soundPlayed.current || !market) return;
-    if (userLost) {
-      playLoseSound();
-      soundPlayed.current = true;
-    } else if (userWon || userNotParticipated || isLive) {
+    if (isLive || !userHasBet) {
       playWinSound();
-      soundPlayed.current = true;
+    } else {
+      playWinSound();
     }
-  }, [market, userWon, userLost, userNotParticipated, isLive]);
+    soundPlayed.current = true;
+  }, [market, isLive, userHasBet]);
 
   if (!market) {
     return (
@@ -213,74 +200,82 @@ export default function MarketDetailPage({ params }: PageProps) {
 
             {/* Odds + Pool info */}
             <div className="gp-card p-4 space-y-4 bg-[var(--bg-card-hover)]">
-              <div className="flex justify-between text-center">
-                <div>
-                  <p className="text-2xl font-bold text-gp-green font-display">
-                    YES
-                  </p>
-                  <p className="text-lg font-mono font-bold text-white">
-                    {(Number(yesOddsBps) / 100).toFixed(0)}%
-                  </p>
-                </div>
-                <div>
-                  <p className="text-2xl font-bold text-gp-red font-display">
-                    NO
-                  </p>
-                  <p className="text-lg font-mono font-bold text-white">
-                    {(Number(noOddsBps) / 100).toFixed(0)}%
-                  </p>
-                </div>
-              </div>
-
-              <OddsBar yesOddsBps={yesOddsBps} noOddsBps={noOddsBps} />
-
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                <div>
-                  <p className="text-gp-muted">YES Pool</p>
-                  <p className="font-mono text-gp-green font-semibold">
-                    {parseFloat(formatEther(market.yesPool)).toFixed(3)} ETH
-                  </p>
-                </div>
-                <div>
-                  <p className="text-gp-muted">NO Pool</p>
-                  <p className="font-mono text-gp-red font-semibold">
-                    {parseFloat(formatEther(market.noPool)).toFixed(3)} ETH
-                  </p>
-                </div>
-                <div>
-                  <p className="text-gp-muted">Total</p>
-                  <p className="font-mono text-white font-semibold">
-                    {parseFloat(formatEther(totalPool)).toFixed(3)} ETH
-                  </p>
-                </div>
-              </div>
+              {market.poolsRevealed ? (
+                <>
+                  <div className="flex justify-between text-center">
+                    <div>
+                      <p className="text-2xl font-bold text-gp-green font-display">YES</p>
+                      <p className="text-lg font-mono font-bold text-white">
+                        {(Number(yesOddsBps) / 100).toFixed(0)}%
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-2xl font-bold text-gp-red font-display">NO</p>
+                      <p className="text-lg font-mono font-bold text-white">
+                        {(Number(noOddsBps) / 100).toFixed(0)}%
+                      </p>
+                    </div>
+                  </div>
+                  <OddsBar yesOddsBps={yesOddsBps} noOddsBps={noOddsBps} />
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div>
+                      <p className="text-gp-muted">YES Pool</p>
+                      <p className="font-mono text-gp-green font-semibold">
+                        {parseFloat(formatEther(market.revealedYes)).toFixed(3)} ETH
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-gp-muted">NO Pool</p>
+                      <p className="font-mono text-gp-red font-semibold">
+                        {parseFloat(formatEther(market.revealedNo)).toFixed(3)} ETH
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-gp-muted">Total</p>
+                      <p className="font-mono text-white font-semibold">
+                        {parseFloat(formatEther(totalPool)).toFixed(3)} ETH
+                      </p>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-center py-4">
+                    <p className="text-2xl mb-2">🔒</p>
+                    <p className="text-sm font-semibold text-gp-purple">Pool Distribution Encrypted</p>
+                    <p className="text-xs text-gp-muted mt-1">YES/NO splits hidden via Fhenix FHE until resolution</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 text-center text-xs">
+                    <div>
+                      <p className="text-gp-muted">Total Pool</p>
+                      <p className="font-mono text-white font-semibold">
+                        {parseFloat(formatEther(totalPool)).toFixed(3)} ETH
+                      </p>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* User position */}
-            {isConnected && (userYesBet > 0n || userNoBet > 0n) && (
+            {isConnected && userHasBet && (
               <div className="p-3 rounded-lg bg-[var(--primary)]/10 border border-[var(--primary-light)]/20">
                 <p className="text-sm text-gp-secondary">
-                  Your position:{" "}
-                  {userYesBet > 0n && (
-                    <span className="text-gp-green font-mono font-semibold">
-                      {parseFloat(formatEther(userYesBet)).toFixed(4)} ETH on YES
-                    </span>
-                  )}
-                  {userYesBet > 0n && userNoBet > 0n && " + "}
-                  {userNoBet > 0n && (
-                    <span className="text-gp-red font-mono font-semibold">
-                      {parseFloat(formatEther(userNoBet)).toFixed(4)} ETH on NO
-                    </span>
-                  )}
+                  Your bet:{" "}
+                  <span className="text-gp-purple font-mono font-semibold">
+                    {parseFloat(formatEther(userBetAmount)).toFixed(4)} ETH
+                  </span>
+                  {" "}
+                  <span className="text-xs text-gp-muted">(side encrypted 🔒)</span>
                 </p>
               </div>
             )}
 
-            {/* Resolution outcome states */}
-            {userWon && !hasClaimed && (
+            {/* Claim button — user tries to claim, contract verifies if they won */}
+            {canClaim && (
               <div className="p-4 rounded-lg bg-[var(--accent-green)]/10 border border-[var(--accent-green)]/30 space-y-3">
                 <p className="text-lg font-display font-bold text-gp-green">
-                  🎉 You won! Claim {parseFloat(formatEther(winAmount)).toFixed(4)} ETH
+                  🎉 Market resolved — try claiming your winnings!
                 </p>
                 <button
                   onClick={handleClaim}
@@ -292,7 +287,7 @@ export default function MarketDetailPage({ params }: PageProps) {
               </div>
             )}
 
-            {userWon && hasClaimed && (
+            {hasClaimed && (
               <div className="p-4 rounded-lg bg-[var(--accent-green)]/10 border border-[var(--accent-green)]/30">
                 <p className="text-sm font-semibold text-gp-green">
                   ✓ Winnings claimed
@@ -300,7 +295,7 @@ export default function MarketDetailPage({ params }: PageProps) {
               </div>
             )}
 
-            {userLost && (
+            {market.resolved && userHasBet && !canClaim && !hasClaimed && market.poolsRevealed && (
               <div className="p-4 rounded-lg bg-[var(--bg-card-hover)] border border-[var(--border)]">
                 <p className="text-sm text-gp-secondary">
                   Better luck next time 👻
@@ -323,11 +318,22 @@ export default function MarketDetailPage({ params }: PageProps) {
 
         {/* Right Column - 2/5 */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Pool Bar Chart */}
-          <PoolBarChart yesPool={market.yesPool} noPool={market.noPool} />
-
-          {/* Donut Chart */}
-          <OddsDonutChart yesPool={market.yesPool} noPool={market.noPool} />
+          {/* Pool Charts — only show when pools are revealed */}
+          {market.poolsRevealed ? (
+            <>
+              <PoolBarChart yesPool={market.revealedYes} noPool={market.revealedNo} />
+              <OddsDonutChart yesPool={market.revealedYes} noPool={market.revealedNo} />
+            </>
+          ) : (
+            <div className="gp-card p-6 text-center">
+              <p className="text-3xl mb-3">🔐</p>
+              <p className="font-display text-sm font-bold text-gp-purple">Charts Encrypted</p>
+              <p className="text-xs text-gp-muted mt-2">
+                Pool distribution is hidden via Fhenix FHE.<br/>
+                Charts will appear after market resolution & pool reveal.
+              </p>
+            </div>
+          )}
 
           {/* Recent Activity Feed */}
           <div className="gp-card p-4">

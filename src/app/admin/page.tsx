@@ -45,7 +45,15 @@ export default function AdminPage() {
     if (!marketData) return [];
     return marketData
       .filter((d) => d?.result)
-      .map((d) => d.result as unknown as Market);
+      .map((d) => {
+        const raw = d.result as unknown as [bigint, string, string, bigint, bigint, boolean, boolean, boolean, bigint, bigint, bigint, bigint, `0x${string}`];
+        return {
+          id: raw[0], question: raw[1], category: raw[2], deadline: raw[3],
+          totalPool: raw[4], resolved: raw[5], outcomeYes: raw[6],
+          poolsRevealed: raw[7], revealedYes: raw[8], revealedNo: raw[9],
+          minBet: raw[10], maxBet: raw[11], creator: raw[12],
+        };
+      });
   }, [marketData]);
 
   const handleRefresh = () => {

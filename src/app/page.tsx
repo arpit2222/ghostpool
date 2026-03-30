@@ -82,20 +82,14 @@ export default function Home() {
   });
   const totalMarkets = Number(totalMarketsRaw ?? 0n);
 
-  // Build contract calls for all markets
+  // Build contract calls for all markets (no getOdds — odds are encrypted)
   const marketContracts = useMemo(() => {
-    const calls: { address: `0x${string}`; abi: typeof GHOSTPOOL_ABI; functionName: "getMarket" | "getOdds"; args: [bigint] }[] = [];
+    const calls: { address: `0x${string}`; abi: typeof GHOSTPOOL_ABI; functionName: "getMarket"; args: [bigint] }[] = [];
     for (let i = 0; i < totalMarkets; i++) {
       calls.push({
         address: GHOSTPOOL_ADDRESS,
         abi: GHOSTPOOL_ABI,
         functionName: "getMarket",
-        args: [BigInt(i)],
-      });
-      calls.push({
-        address: GHOSTPOOL_ADDRESS,
-        abi: GHOSTPOOL_ABI,
-        functionName: "getOdds",
         args: [BigInt(i)],
       });
     }
@@ -107,21 +101,21 @@ export default function Home() {
     query: { refetchInterval: 5000, enabled: totalMarkets > 0 },
   });
 
-  // Parse markets and odds
-  const markets: { market: Market; yesOddsBps: bigint; noOddsBps: bigint }[] = useMemo(() => {
+  // Parse markets (odds computed from revealed pools, or hidden)
+  const markets: { market: Market }[] = useMemo(() => {
     if (!marketData) return [];
-    const result: { market: Market; yesOddsBps: bigint; noOddsBps: bigint }[] = [];
+    const result: { market: Market }[] = [];
     for (let i = 0; i < totalMarkets; i++) {
-      const mData = marketData[i * 2];
-      const oData = marketData[i * 2 + 1];
-      if (mData?.result && oData?.result) {
-        const m = mData.result as unknown as Market;
-        const odds = oData.result as unknown as [bigint, bigint];
-        result.push({
-          market: m,
-          yesOddsBps: odds[0],
-          noOddsBps: odds[1],
-        });
+      const mData = marketData[i];
+      if (mData?.result) {
+        const raw = mData.result as unknown as [bigint, string, string, bigint, bigint, boolean, boolean, boolean, bigint, bigint, bigint, bigint, `0x${string}`];
+        const m: Market = {
+          id: raw[0], question: raw[1], category: raw[2], deadline: raw[3],
+          totalPool: raw[4], resolved: raw[5], outcomeYes: raw[6],
+          poolsRevealed: raw[7], revealedYes: raw[8], revealedNo: raw[9],
+          minBet: raw[10], maxBet: raw[11], creator: raw[12],
+        };
+        result.push({ market: m });
       }
     }
     return result;
@@ -134,7 +128,7 @@ export default function Home() {
 
   // Stats
   const totalPoolWei = markets.reduce(
-    (sum, m) => sum + m.market.yesPool + m.market.noPool,
+    (sum, m) => sum + m.market.totalPool,
     0n
   );
   const totalPoolDisplay = parseFloat(formatEther(totalPoolWei)).toFixed(2);
@@ -262,8 +256,6 @@ export default function Home() {
               <MarketCard
                 key={m.market.id.toString()}
                 market={m.market}
-                yesOddsBps={m.yesOddsBps}
-                noOddsBps={m.noOddsBps}
               />
             ))}
           </div>

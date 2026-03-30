@@ -1,0 +1,23 @@
+{
+  "name": "ghostpool-contracts",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "compile": "npx hardhat compile",
+    "test": "npx hardhat test",
+    "arb-sepolia:deploy": "npx hardhat --network arbitrumSepolia deploy-ghostpool",
+    "arb-sepolia:create-market": "npx hardhat --network arbitrumSepolia create-market",
+    "clean": "npx hardhat clean"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "cofhe-hardhat-plugin": "^0.3.1",
+    "hardhat": "^2.22.0",
+    "typescript": "^5.4.0",
+    "ts-node": "^10.9.0",
+    "dotenv": "^16.4.0"
+  },
+  "dependencies": {
+    "@fhenixprotocol/cofhe-contracts": "^0.1.3"
+  }
+}

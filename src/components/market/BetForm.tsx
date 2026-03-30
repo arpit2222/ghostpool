@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { parseEther, formatEther } from "viem";
+import { parseEther } from "viem";
 import { useAccount, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
 import { useToast } from "@/components/ui/Toast";
 import { GHOSTPOOL_ABI, GHOSTPOOL_ADDRESS, type Market } from "@/lib/contract";
-import { estimatePayoutLocal } from "@/lib/ghostpoolutils";
+import { encryptSide } from "@/lib/fheUtils";
 import { playYesSound, playNoSound } from "@/lib/sounds";
 
 interface BetFormProps {
@@ -22,6 +22,7 @@ export default function BetForm({ market, userHasBet, onBetPlaced }: BetFormProp
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [amount, setAmount] = useState("0.01");
   const [customMode, setCustomMode] = useState(false);
+  const [encrypting, setEncrypting] = useState(false);
 
   const { writeContract, isPending, data: txHash } = useWriteContract();
 
@@ -32,64 +33,64 @@ export default function BetForm({ market, userHasBet, onBetPlaced }: BetFormProp
     },
   });
 
-  const totalPool = market.yesPool + market.noPool;
-  const winPool = side === "yes" ? market.yesPool : market.noPool;
-
-  let potentialReturn = 0n;
-  try {
-    const betWei = parseEther(amount || "0");
-    const newWinPool = winPool + betWei;
-    const newTotal = totalPool + betWei;
-    potentialReturn = estimatePayoutLocal(betWei, newWinPool, newTotal);
-  } catch {
-    // invalid input
-  }
-
   const handleBet = async () => {
     if (!isConnected) {
       showToast({ type: "error", message: "Connect your wallet first" });
       return;
     }
 
-    showToast({ type: "loading", message: "Confirming on Arbitrum..." });
+    try {
+      setEncrypting(true);
+      showToast({ type: "loading", message: "🔐 Encrypting your bet side..." });
 
-    const fnName = side === "yes" ? "betYes" : "betNo";
+      // Encrypt the side choice (0 = YES, 1 = NO)
+      const sideValue = side === "yes" ? 0 : 1;
+      const encryptedSide = await encryptSide(sideValue);
 
-    writeContract(
-      {
-        address: GHOSTPOOL_ADDRESS,
-        abi: GHOSTPOOL_ABI,
-        functionName: fnName,
-        args: [market.id],
-        value: parseEther(amount),
-      },
-      {
-        onSuccess: () => {
-          dismissAll();
-          showToast({ type: "success", message: "Bet placed! 👻" });
+      setEncrypting(false);
+      showToast({ type: "loading", message: "Confirming on Arbitrum..." });
 
-          // Flash effect
-          const flashEl = document.createElement("div");
-          flashEl.style.cssText = `position:fixed;inset:0;z-index:9999;pointer-events:none;background:${
-            side === "yes" ? "rgba(0,200,83,0.1)" : "rgba(215,25,33,0.1)"
-          };`;
-          document.body.appendChild(flashEl);
-          setTimeout(() => flashEl.remove(), 200);
-
-          onBetPlaced?.();
+      writeContract(
+        {
+          address: GHOSTPOOL_ADDRESS,
+          abi: GHOSTPOOL_ABI,
+          functionName: "placeBet",
+          args: [market.id, encryptedSide],
+          value: parseEther(amount),
         },
-        onError: (error) => {
-          dismissAll();
-          const msg = error.message ?? "";
-          if (msg.includes("user rejected") || msg.includes("User rejected")) {
-            showToast({ type: "error", message: "Transaction cancelled" });
-          } else {
-            console.error("Bet error:", error);
-            showToast({ type: "error", message: "Transaction failed ❌" });
-          }
-        },
-      }
-    );
+        {
+          onSuccess: () => {
+            dismissAll();
+            showToast({ type: "success", message: "Bet placed! 👻 Your side is encrypted." });
+
+            // Flash effect
+            const flashEl = document.createElement("div");
+            flashEl.style.cssText = `position:fixed;inset:0;z-index:9999;pointer-events:none;background:${
+              side === "yes" ? "rgba(0,200,83,0.1)" : "rgba(215,25,33,0.1)"
+            };`;
+            document.body.appendChild(flashEl);
+            setTimeout(() => flashEl.remove(), 200);
+
+            onBetPlaced?.();
+          },
+          onError: (error) => {
+            dismissAll();
+            const msg = error.message ?? "";
+            if (msg.includes("user rejected") || msg.includes("User rejected")) {
+              showToast({ type: "error", message: "Transaction cancelled" });
+            } else {
+              console.error("Bet error:", error);
+              showToast({ type: "error", message: "Transaction failed ❌" });
+            }
+          },
+        }
+      );
+    } catch (err) {
+      setEncrypting(false);
+      dismissAll();
+      console.error("Encryption error:", err);
+      showToast({ type: "error", message: "Failed to encrypt bet ❌" });
+    }
   };
 
   if (!isConnected) {
@@ -199,21 +200,21 @@ export default function BetForm({ market, userHasBet, onBetPlaced }: BetFormProp
         </div>
       )}
 
-      {/* Potential return */}
+      {/* Privacy notice */}
       <div className="flex justify-between text-sm">
-        <span className="text-gp-secondary">Potential return:</span>
-        <span className="font-mono text-white font-semibold">
-          ~{parseFloat(formatEther(potentialReturn)).toFixed(4)} ETH
+        <span className="text-gp-secondary">Payout:</span>
+        <span className="font-mono text-gp-purple font-semibold">
+          🔒 Revealed after resolution
         </span>
       </div>
 
       {/* Submit */}
       <button
         onClick={handleBet}
-        disabled={isPending || !amount || parseFloat(amount) <= 0}
+        disabled={isPending || encrypting || !amount || parseFloat(amount) <= 0}
         className="gp-btn gp-btn-primary w-full text-base py-3.5 disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {isPending ? "Confirming..." : "⚡ PLACE BET"}
+        {encrypting ? "🔐 Encrypting..." : isPending ? "Confirming..." : "⚡ PLACE ENCRYPTED BET"}
       </button>
     </div>
   );

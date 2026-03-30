@@ -5,6 +5,7 @@ import { parseEther } from "viem";
 import { useAccount, useWalletClient } from "wagmi";
 import { useToast } from "@/components/ui/Toast";
 import { GHOSTPOOL_ABI, GHOSTPOOL_ADDRESS, type Market } from "@/lib/contract";
+import { encryptSide } from "@/lib/fheUtils";
 import { publicClient } from "@/lib/viem";
 
 interface ChaosModeProps {
@@ -41,16 +42,17 @@ export default function ChaosMode({ markets }: ChaosModeProps) {
     const startTime = Date.now();
 
     try {
-      const fnName = side === "yes" ? "betYes" : "betNo";
       const marketId = BigInt(selectedMarket);
       const betValue = parseEther(amountEach);
+      const sideValue = side === "yes" ? 0 : 1;
 
       for (let i = 0; i < n; i++) {
+        const encrypted = await encryptSide(sideValue);
         const hash = await walletClient.writeContract({
           address: GHOSTPOOL_ADDRESS,
           abi: GHOSTPOOL_ABI,
-          functionName: fnName,
-          args: [marketId],
+          functionName: "placeBet",
+          args: [marketId, encrypted],
           value: betValue,
         });
 

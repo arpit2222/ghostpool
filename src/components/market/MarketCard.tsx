@@ -10,15 +10,21 @@ import MarketTimer from "@/components/market/MarketTimer";
 
 interface MarketCardProps {
   market: Market;
-  yesOddsBps: bigint;
-  noOddsBps: bigint;
 }
 
-export default function MarketCard({ market, yesOddsBps, noOddsBps }: MarketCardProps) {
-  const totalPool = market.yesPool + market.noPool;
-  const poolDisplay = parseFloat(formatEther(totalPool)).toFixed(2);
+export default function MarketCard({ market }: MarketCardProps) {
+  const poolDisplay = parseFloat(formatEther(market.totalPool)).toFixed(2);
   const now = BigInt(Math.floor(Date.now() / 1000));
   const isLive = !market.resolved && market.deadline > now;
+
+  // Compute odds from revealed pools, or show 50/50 (encrypted)
+  let yesOddsBps = 5000n;
+  let noOddsBps = 5000n;
+  if (market.poolsRevealed && (market.revealedYes + market.revealedNo) > 0n) {
+    const total = market.revealedYes + market.revealedNo;
+    yesOddsBps = (market.revealedYes * 10000n) / total;
+    noOddsBps = 10000n - yesOddsBps;
+  }
 
   return (
     <div
@@ -37,8 +43,14 @@ export default function MarketCard({ market, yesOddsBps, noOddsBps }: MarketCard
         {market.question}
       </h3>
 
-      {/* Odds Bar */}
-      <OddsBar yesOddsBps={yesOddsBps} noOddsBps={noOddsBps} />
+      {/* Odds Bar — encrypted until pools revealed */}
+      {market.poolsRevealed ? (
+        <OddsBar yesOddsBps={yesOddsBps} noOddsBps={noOddsBps} />
+      ) : (
+        <div className="w-full h-8 rounded-lg bg-[var(--bg-card-hover)] flex items-center justify-center">
+          <span className="text-xs font-semibold text-gp-purple">🔒 Odds Encrypted (FHE)</span>
+        </div>
+      )}
 
       {/* Pool + Timer */}
       <div className="flex items-center justify-between text-sm">
